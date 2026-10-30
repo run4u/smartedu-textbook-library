@@ -6,6 +6,22 @@ pub fn has_pdf_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
+pub fn is_html_document(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let offset = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let bytes = &bytes[offset..];
+    [b"<!doctype html".as_slice(), b"<html".as_slice()]
+        .iter()
+        .any(|prefix| {
+            bytes
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+}
+
 pub fn validate_and_commit(part: &Path, target: &Path, expected_size: u64) -> Result<u64, String> {
     if part == target {
         return Err("Temporary and destination paths must differ".into());
@@ -65,6 +81,13 @@ mod tests {
     fn rejects_html_containing_pdf_signature() {
         assert!(!has_pdf_signature(b"<html>%PDF-1.7</html>"));
         assert!(has_pdf_signature(b"%PDF-1.7\n"));
+    }
+
+    #[test]
+    fn recognizes_html_error_pages_even_when_pdf_headers_are_claimed() {
+        assert!(is_html_document(b"<!doctype html><html>denied</html>"));
+        assert!(is_html_document(b"\xef\xbb\xbf  <HTML>denied</HTML>"));
+        assert!(!is_html_document(b"%PDF-1.7"));
     }
 
     #[test]

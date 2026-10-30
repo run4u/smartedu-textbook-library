@@ -1,5 +1,58 @@
 use super::*;
 
+fn non_pdf_response_error(
+    host: &str,
+    status: i32,
+    content_type: &str,
+    prefix: &[u8],
+    auth_header_sent: bool,
+) -> String {
+    let html_response = content_type.to_ascii_lowercase().contains("text/html")
+        || download_file::is_html_document(prefix);
+    if html_response {
+        return format!(
+            "响应不是 PDF：服务器返回了 HTML 网页（HTTP {status}，站点 {host}，Content-Type: {}）；X-Nd-Auth 请求头{}。请完成平台登录、验证或教材阅读确认后重试；若仍失败，请检查账号是否有该教材权限",
+            if content_type.is_empty() {
+                "未提供"
+            } else {
+                content_type
+            },
+            if auth_header_sent { "已携带" } else { "未携带" }
+        );
+    }
+
+    format!(
+        "响应不是 PDF（HTTP {status}；站点: {host}；Content-Type: {}；文件头: {}）",
+        if content_type.is_empty() {
+            "未提供"
+        } else {
+            content_type
+        },
+        byte_preview(prefix)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_masquerading_as_pdf_has_actionable_safe_diagnostic() {
+        let error = non_pdf_response_error(
+            "r2-ndr-private.ykt.cbern.com.cn",
+            200,
+            "application/pdf",
+            b"<!doctype html><html>fixture-secret</html>",
+            false,
+        );
+
+        assert!(error.contains("返回了 HTML 网页"));
+        assert!(error.contains("HTTP 200"));
+        assert!(error.contains("X-Nd-Auth 请求头未携带"));
+        assert!(!error.contains("fixture-secret"));
+    }
+}
+
 pub(super) async fn start_browser_download(
     window: &WebviewWindow,
     pdf_url: &str,
@@ -25,6 +78,7 @@ pub(super) async fn start_browser_download(
     let sender = Mutex::new(Some(sender));
     let pdf_url = pdf_url.to_string();
     let auth = auth.to_string();
+    let auth_header_sent = !auth.is_empty();
     let referer = referer.to_string();
     window
         .with_webview(move |platform| {
@@ -131,7 +185,13 @@ pub(super) async fn start_browser_download(
                                         if let Some(sender) = sender.take() {
                                             let _ = sender.send(BrowserDownloadFinished {
                                                 path: None, success: false,
-                                                error: Some(format!("目标响应不是 PDF：HTTP {status}；Content-Type: {content_type}")),
+                                                error: Some(non_pdf_response_error(
+                                                    &host,
+                                                    status,
+                                                    &content_type,
+                                                    &[],
+                                                    auth_header_sent,
+                                                )),
                                             });
                                         }
                                     }
@@ -154,6 +214,7 @@ pub(super) async fn start_browser_download(
                                 let content_observation = response_observation.clone();
                                 let content_host = host.clone();
                                 let response_type = content_type.clone();
+                                let content_auth_header_sent = auth_header_sent;
                                 let read_start = response.GetContent(
                                     &WebResourceResponseViewGetContentCompletedHandler::create(
                                         Box::new(move |result, stream| {
@@ -200,14 +261,12 @@ pub(super) async fn start_browser_download(
                                                 }
                                                 file.flush().map_err(|error| error.to_string())?;
                                                 if !contains_pdf_header(&prefix) {
-                                                    return Err(format!(
-                                                        "响应不是 PDF；站点: {content_host}；Content-Type: {}；文件头: {}",
-                                                        if response_type.is_empty() {
-                                                            "未提供"
-                                                        } else {
-                                                            &response_type
-                                                        },
-                                                        byte_preview(&prefix)
+                                                    return Err(non_pdf_response_error(
+                                                        &content_host,
+                                                        status,
+                                                        &response_type,
+                                                        &prefix,
+                                                        content_auth_header_sent,
                                                     ));
                                                 }
                                                 Ok(())

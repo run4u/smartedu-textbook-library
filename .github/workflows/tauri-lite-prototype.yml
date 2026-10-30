@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - tauri-prototype
+    paths-ignore:
+      - 'docs/**'
+      - 'README*.md'
 
 permissions:
   contents: read

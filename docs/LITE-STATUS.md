@@ -8,10 +8,11 @@ Windows 测试包可以构建，身份验证与下载仍待真实账号验收。
 
 - 分支为 `tauri-prototype`；本轮恢复工作前最新提交为 `c716eca`。
 - `c019fad` 于 2026-09-18 通过 Windows CI 的 Rust 检查、测试和安装包生成：[构建 35298685202](https://github.com/run4u/smartedu-textbook-library/actions/runs/35298685202)。
-- 该安装包保存在本机 `.github-artifacts/lite-35298685202/`，大小 3,188,456 字节。此目录不提交 Git。
-- 用户对该包实测失败：捕获 707 个请求，未能解析 PDF 地址，提示未出现授权信息。CI 成功不代表下载可用。
+- 该历史安装包保存在本机 `.github-artifacts/lite-35298685202/`，大小 3,188,456 字节。用户对该包实测失败：捕获 707 个请求，未能解析 PDF 地址，提示未出现授权信息。CI 成功不代表下载可用。
 - 后续 `c716eca` 扩展请求来源监听，解析停滞 15 秒后显示详情窗口；本次已确认[构建 35301227638](https://github.com/run4u/smartedu-textbook-library/actions/runs/35301227638)的 Windows 检查、Rust 测试和打包均成功，但没有用户复测结论。
-- 本机旧包不包含本轮优化，同版本号不能区分代码。
+- 本轮修复已提交为 `9a210c7`。新代码通过[Windows 构建 41034688333](https://github.com/run4u/smartedu-textbook-library/actions/runs/41034688333)的前端测试、类型检查、Rust 格式/检查/测试和安装包生成。
+- 新安装包位于本机 `.github-artifacts/lite-41034688333/SmartEdu-Textbook-Library-Lite-Windows-x64-9a210c70aa4ac9ee9381c516eb0de3f9577cf3c8/`，大小 3,189,326 字节（约 3.04 MiB）；SHA-256 为 `8ee59f3e9c21f6f21129ff152513d529beb8586feea34633110c492561a213a5`。构建身份和校验和在同目录 `build-info.json`、`SHA256SUMS.txt`。安装包版本号相同，设置页现在显示短提交号用于区分。
+- `.github-artifacts/` 不提交 Git；纯文档改动不会再触发耗时的 Lite Windows 构建。
 
 ## 已实现
 
@@ -31,7 +32,9 @@ Windows 测试包可以构建，身份验证与下载仍待真实账号验收。
 5. 错误仅显示下载站点，不将完整签名地址写入界面和队列文件。
 6. CI 包设置页显示短提交号，附件带构建信息与 SHA-256，保留配置改为 90 天。
 
-验证：41 项 Vitest 通过，含 6 项直接执行 Lite 探针脚本的回归；TypeScript、前端构建和 Rust 格式检查通过。新增 Rust 等待状态和诊断脱敏回归仍需 Windows CI，本机缺少 MSVC `link.exe`。真实账号故障尚不能标记为解决。
+验证：41 项 Vitest 通过，含 6 项直接执行 Lite 探针脚本的回归；TypeScript、前端构建和 Rust 格式检查通过。Windows CI 已通过 Rust 编译检查、库测试（包含新增等待状态及诊断脱敏回归）和 NSIS 打包，本地复核了安装包 SHA-256。本机仍缺少 MSVC `link.exe`，继续使用 CI 打包。真实账号故障尚不能标记为解决。
+
+安装包代码对应已推送提交 `9a210c7`。构建后的状态记录和“纯文档不触发打包”规则已保存在本地，尚未推送，不影响以上安装包。
 
 ## 下一步验收
 

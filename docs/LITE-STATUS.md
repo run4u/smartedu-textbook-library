@@ -1,58 +1,55 @@
-# Lite 开发状态与接手入口
+# Lite 开发状态与接手记录
 
-更新时间：2026-10-30。标准版记录见 `DEVELOPMENT-STATUS.md`。
+核对日期为 2026-11-26。Lite 与标准版共用 React 界面，Windows 上使用独立的 Tauri、Rust 和 WebView2 后端。标准版此前可正常使用，开发记录见 [标准版状态](DEVELOPMENT-STATUS.md)。
 
-## 当前阶段
+**Lite 的 Windows 打包流程已跑通。2026-11-26 已用原生签名验证两本教材完整下载；新的实施门禁见 [LITE-NATIVE-DOWNLOAD.md](LITE-NATIVE-DOWNLOAD.md)。2026-11-27 工作区已完成 G1/G2 核心代码（未提交），进度见该文“当前进度”。**
 
-Windows 测试包可以构建，身份验证与下载仍待真实账号验收。
+## 代码与安装包
 
-- 分支为 `tauri-prototype`；本轮恢复工作前最新提交为 `c716eca`。
-- `c019fad` 于 2026-09-18 通过 Windows CI 的 Rust 检查、测试和安装包生成：[构建 35298685202](https://github.com/run4u/smartedu-textbook-library/actions/runs/35298685202)。
-- 该历史安装包保存在本机 `.github-artifacts/lite-35298685202/`，大小 3,188,456 字节。用户对该包实测失败：捕获 707 个请求，未能解析 PDF 地址，提示未出现授权信息。CI 成功不代表下载可用。
-- 后续 `c716eca` 扩展请求来源监听，解析停滞 15 秒后显示详情窗口；本次已确认[构建 35301227638](https://github.com/run4u/smartedu-textbook-library/actions/runs/35301227638)的 Windows 检查、Rust 测试和打包均成功，但没有用户复测结论。
-- 本轮修复已提交为 `9a210c7`。新代码通过[Windows 构建 41034688333](https://github.com/run4u/smartedu-textbook-library/actions/runs/41034688333)的前端测试、类型检查、Rust 格式/检查/测试和安装包生成。
-- 新安装包位于本机 `.github-artifacts/lite-41034688333/SmartEdu-Textbook-Library-Lite-Windows-x64-9a210c70aa4ac9ee9381c516eb0de3f9577cf3c8/`，大小 3,189,326 字节（约 3.04 MiB）；SHA-256 为 `8ee59f3e9c21f6f21129ff152513d529beb8586feea34633110c492561a213a5`。构建身份和校验和在同目录 `build-info.json`、`SHA256SUMS.txt`。安装包版本号相同，设置页现在显示短提交号用于区分。
-- `.github-artifacts/` 不提交 Git；纯文档改动不会再触发耗时的 Lite Windows 构建。
+分支为 `tauri-prototype`，GitHub 仓库为 `run4u/smartedu-textbook-library`。本地分支比跟踪的远端分支领先两个提交。2026-11-26 查询 GitHub Actions，最新一次 Lite 构建仍对应 `9a210c7`。
 
-## 已实现
+| 提交 | 当前状态 | 内容 |
+| --- | --- | --- |
+| `9a210c7` | 最新已推送、已打包并人工测试的版本 | 从发现当前 PDF 候选时开始等待授权，采集内嵌阅读器请求，按 PDF 地址匹配授权头。安装包附带提交号与校验信息。 [构建 41034688333](https://github.com/run4u/smartedu-textbook-library/actions/runs/41034688333) |
+| `d6d1f4f` | 本地，待推送 | 记录上次验收包，配置纯文档改动跳过 Lite 构建。 |
+| `a9fed9d` | 本地最新代码，待 Windows CI 验证和打包 | 识别声明为 PDF 的 HTML 响应，补充 HTTP 状态、下载站点和授权头诊断。 |
 
-- 官方目录、筛选、检索，共用 React 界面和桥接契约。
-- 独立持久化登录 WebView、Cookie 检测和档案清理；Cookie 存在不代表服务端会话有效。
-- 单本和批量顺序任务、暂停/继续/取消、重试、历史和重启恢复。
-- 独立临时文件、PDF 头及大小校验、文件替换、资料库索引。
-- 目录选择/重置、打开及定位文件，仍需打包版人工验收。
-- GitHub Actions Windows 检查和 NSIS 打包，本机无需安装 C++ Build Tools。
+本机保存的最新安装包版本为 `0.1.3-alpha.1`，大小 3,189,326 字节（约 3.04 MiB）。安装后可在设置页核对 `9a210c7`。文件大小和 SHA-256 已与同目录的 `build-info.json` 核对。 [本机安装包](<../.github-artifacts/lite-41034688333/SmartEdu-Textbook-Library-Lite-Windows-x64-9a210c70aa4ac9ee9381c516eb0de3f9577cf3c8/SmartEdu Textbook Library Lite_0.1.3-alpha.1_x64-setup.exe>)
 
-## 最新复测现象
+SHA-256 校验值为 `8ee59f3e9c21f6f21129ff152513d529beb8586feea34633110c492561a213a5`。`.github-artifacts/` 由 Git 忽略。包含 `a9fed9d` 的安装包尚未生成。
 
-`9a210c7` 安装包的错误提示显示下载站点声明 `Content-Type: application/pdf`，但实际文件头是 `<!doctype html>`。这说明服务器返回了 HTML 网页而非 PDF；“登录完成并自动返回”并不能证明教材 CDN 请求已获授权。仅凭截图还不能区分会话授权、验证/阅读确认和账号权限问题。
+## 下载实测
 
-本地后续改动会将该情形明确标记为 HTML 响应，并显示 HTTP 状态及 PDF 请求是否携带 `X-Nd-Auth`，不保存响应正文或授权值。需 Windows CI 重新构建后才能用真实账号验证。
+在 `9a210c7` 上，登录窗口自动返回，界面提示登录档案已保存。随后测试人教版九年级化学上册（资源 ID 前缀 `8c419b19`）和下册（`1998204c`），两项均失败。下载站点 `r2-ndr-private.ykt.cbern.com.cn` 声明 `Content-Type: application/pdf`，实际内容以 `<!doctype html>` 开头，PDF 校验拒绝保存这个网页。
 
-## 本轮优化
+这次测试已拿到下载地址并收到响应。登录档案保存和教材请求获授权是两个阶段，返回网页的原因仍待定位。`a9fed9d` 会报告 HTTP 状态，以及 Lite 发起请求时是否设置了 `X-Nd-Auth`。这项诊断记录应用配置请求头的情况，服务端是否收到并接受授权仍需复测。
 
-1. 授权等待从该 PDF 地址首次出现计时，切换候选后重新计时，避免慢加载跳过授权等待。
-2. 探针注入所有 frame，读取同源阅读器的请求和嵌入资源，跨域请求由原生钩子观察。
-3. 按地址记录 fetch/Request 和并发 XHR 授权，不误用其他接口的授权头；限制采集内存。
-4. 显示详情窗口时同步更新任务提示，表明等待登录或阅读确认。
-5. 错误仅显示下载站点，不将完整签名地址写入界面和队列文件。
-6. CI 包设置页显示短提交号，附件带构建信息与 SHA-256，保留配置改为 90 天。
+更早的 `c019fad` 测试包在“普通高中教科书·物理必修 第一册”上停在解析阶段，观察到 707 个请求但未找到 PDF 地址。随后 `c716eca` 扩展原生请求监听，并在解析停滞 15 秒后显示详情窗口，供用户完成登录、验证或阅读确认。该提交通过了 Windows CI，暂无人工复测记录。 [c019fad 构建](https://github.com/run4u/smartedu-textbook-library/actions/runs/35298685202) · [c716eca 构建](https://github.com/run4u/smartedu-textbook-library/actions/runs/35301227638)
 
-验证：41 项 Vitest 通过，含 6 项直接执行 Lite 探针脚本的回归；TypeScript、前端构建和 Rust 格式检查通过。Windows CI 已通过 Rust 编译检查、库测试（包含新增等待状态及诊断脱敏回归）和 NSIS 打包，本地复核了安装包 SHA-256。本机仍缺少 MSVC `link.exe`，继续使用 CI 打包。真实账号故障尚不能标记为解决。
+## 已有验证与打包阻塞
 
-安装包代码对应已推送提交 `9a210c7`。构建后的状态记录和“纯文档不触发打包”规则已保存在本地，尚未推送，不影响以上安装包。
+- `9a210c7` 通过 41 项 Vitest 测试（含 6 项 Lite 探针测试）、TypeScript 检查、前端构建、Windows Rust 检查与库测试，以及 NSIS 打包。 [构建记录](https://github.com/run4u/smartedu-textbook-library/actions/runs/41034688333)
+- `a9fed9d` 的本地验证覆盖现有前端测试、TypeScript 检查和 Rust 格式检查。本机缺少 MSVC `link.exe`，完整 Rust 测试在依赖编译阶段停止，新增诊断仍待 Windows CI 编译和测试。
+- 用户选定 GitHub Actions Windows 打包方案，可以继续使用远端 Windows 构建环境。上次自动审批拒绝将 `d6d1f4f` 和 `a9fed9d` 推送到指定仓库及分支，理由是“打包”未明确授权向该目的地发送源码。两个提交留在本机，新的 Windows 构建尚未启动。
 
-## 下一步验收
+## 接手顺序
 
-1. 使用本轮提交的 CI 包，在设置页核对短提交号。
-2. 重试之前失败的“普通高中教科书·物理必修 第一册”。如果弹出详情页，确认是登录、验证、教材阅读还是错误页面。
-3. 单本成功且 PDF 能打开后，再测大文件、两本顺序下载、解析中取消、取消后重试。
-4. 最后测重启恢复、目录切换和文件打开。Lite 暂停后从头下载当前文件，不支持断点续传。
+1. 取得对推送 `d6d1f4f` 和 `a9fed9d` 至 `run4u/smartedu-textbook-library` 的 `tauri-prototype` 分支的明确授权。推送后查看 `Tauri Lite prototype` 工作流，确认 Rust 测试与 NSIS 打包结果。
+2. 取回 CI 安装包，用 `build-info.json` 与 `SHA256SUMS.txt` 核对提交号和校验值，安装后在设置页核对短提交号。
+3. 先复测人教版九年级化学上册 `8c419b19`。若弹出详情窗口，记录它停在登录、验证、阅读确认还是错误页面。若仍失败，记录任务错误中的 HTTP 状态、下载站点和授权头提示。
+4. 确认单本下载完成且 PDF 可打开后，再测化学下册、此前失败的高中物理教材、两本顺序下载、取消后重试和重启恢复。
 
-## 后续优先级
+## 功能与代码入口
 
-- P0：完成单本授权下载闭环，根据详情窗口实际表现定位失败。
-- P1：验证或替换 WebView2 同步读流，补齐受控响应、重定向、附件、取消和大文件测试。
-- P2：断点续传、崩溃后的孤立临时文件清理、通知、设置归一化及模块拆分。
+以下为 2026-11-27 工作区代码（原生签名方案）。旧的 WebView2 下载传输、请求观察和详情探针已删除，仅保留在 Git 历史。
 
-实现入口：`src-tauri/src/lib.rs`、`request_probe.rs`、`scripts/`、`browser_download.rs`、`download_file.rs`；脚本回归在 `tests/lite-detail-probe.test.ts`。
+- [登录、令牌读取和队列](../src-tauri/src/lib.rs)
+- [令牌解析与 X-Nd-Auth 签名](../src-tauri/src/signing.rs)
+- [详情解析、签名下载、Range 续传](../src-tauri/src/download.rs) · [PDF 校验与文件保存](../src-tauri/src/download_file.rs)
+- [Windows 构建工作流](../.github/workflows/tauri-lite-prototype.yml)
+
+## 2026-11-26 方案更新：原生签名下载已验证
+
+标准版对照、原生详情解析、MAC 签名、两本教材完整下载和 Range 拼接均已在真实账号下验证。旧 Lite 失败的直接原因是授权头为空；另外，Lite 自己档案中的令牌已于 2026-11-06 过期，旧包今天复测前需要重新登录。新方案不再用 WebView2 下载 PDF，改为 WebView2 只负责登录和读取令牌，Rust 按 URL 现算 `X-Nd-Auth` 并用原生客户端流式下载。
+
+完整证据、架构、实施门禁和验收清单见 [LITE-NATIVE-DOWNLOAD.md](LITE-NATIVE-DOWNLOAD.md)。本文上面的“接手顺序”是旧传输方案的记录，不再作为下一步执行依据。

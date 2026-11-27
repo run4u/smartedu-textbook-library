@@ -24,6 +24,11 @@ function formatDuration(milliseconds?: number | null): string {
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}` : `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+function formatExpiry(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+}
+
 function previewFilename(template: string): string {
   const sample = { title: '英语七年级上册', stage: '初中', subject: '英语', grade: '七年级', volume: '上册', edition: '北师大版', year: '2026年度', shortId: 'f4a32947' };
   const sourceTemplate = template || '{学段}_{学科}_{年级}_{册次}_{版本}_{年度}_{短ID}';
@@ -85,6 +90,7 @@ function App() {
   const [filters, setFilters] = useState({ stage: '', subject: '', grade: '', volume: '', edition: '' });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [hasSavedSession, setHasSavedSession] = useState(false);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState('');
   const [sessionChecked, setSessionChecked] = useState(false);
   const [loginMessage, setLoginMessage] = useState('');
   const [batchNotice, setBatchNotice] = useState('');
@@ -126,8 +132,8 @@ function App() {
   const loadSessionStatus = async () => {
     const desktopBridge = bridge();
     if (!desktopBridge?.getSessionStatus) { setSessionChecked(true); return; }
-    try { setHasSavedSession((await desktopBridge.getSessionStatus()).hasSavedSession); }
-    catch { setHasSavedSession(false); }
+    try { const status = await desktopBridge.getSessionStatus(); setHasSavedSession(status.hasSavedSession); setSessionExpiresAt(status.expiresAt || ''); }
+    catch { setHasSavedSession(false); setSessionExpiresAt(''); }
     finally { setSessionChecked(true); }
   };
   const loadLibrary = async () => {
@@ -181,8 +187,9 @@ function App() {
       try {
       const result = await desktopBridge.login();
       setHasSavedSession(result.hasSavedSession);
+      setSessionExpiresAt(result.expiresAt || '');
       setSessionChecked(true);
-      setLoginMessage(result.hasSavedSession ? (result.autoClosed ? '登录完成，已自动返回' : '登录窗口已关闭，登录档案已保存') : '登录窗口已关闭，未检测到登录档案');
+      setLoginMessage(result.hasSavedSession ? (result.autoClosed ? '登录完成，已自动返回' : '登录窗口已关闭，登录有效') : '登录窗口已关闭，未检测到有效登录');
       } catch (error) { setLoginMessage(error instanceof Error ? error.message : String(error)); }
     }
   };
@@ -193,6 +200,7 @@ function App() {
       try {
       await desktopBridge.clearSession();
       setHasSavedSession(false);
+      setSessionExpiresAt('');
       setSessionChecked(true);
       setLoginMessage('登录档案已清除');
       } catch (error) { setLoginMessage(error instanceof Error ? error.message : String(error)); }
@@ -313,7 +321,7 @@ function App() {
         <button className={`nav-link ${view === 'tasks' ? 'active' : ''}`} onClick={() => setView('tasks')}><Download size={18} /><span>下载任务</span>{activeTaskCount > 0 && <span className="count">{activeTaskCount}</span>}</button>
         <button className={`nav-link ${view === 'settings' ? 'active' : ''}`} onClick={() => setView('settings')}><Settings size={18} /><span>设置</span></button>
       </nav>
-      <div className="sidebar-footer"><span className={`session-dot ${hasSavedSession ? '' : 'off'}`} />{sessionChecked ? (hasSavedSession ? '登录档案已保存' : '未登录') : '正在检查登录状态'}</div>
+      <div className="sidebar-footer"><span className={`session-dot ${hasSavedSession ? '' : 'off'}`} />{sessionChecked ? (hasSavedSession ? `已登录${sessionExpiresAt ? `，有效至 ${formatExpiry(sessionExpiresAt)}` : ''}` : '未登录或登录已过期') : '正在检查登录状态'}</div>
     </aside>
     <main>
       <header className="topbar"><div><p className="eyebrow">{view === 'catalog' ? '教材目录' : view === 'tasks' ? '下载任务' : view === 'library' ? '本地资料' : '应用设置'}</p><h1>{view === 'catalog' ? '查找并识别教材版本' : view === 'tasks' ? '队列与下载历史' : view === 'library' ? '已下载教材' : '设置'}</h1></div><div className="login-area">{loginMessage && <span className="login-message">{loginMessage}</span>}{hasSavedSession && <button className="icon-button" title="退出登录" onClick={logout}><LogOut size={17} /></button>}{view !== 'settings' && <button className="button secondary" disabled={!sessionChecked} onClick={openLogin}><LogIn size={17} />{sessionChecked ? (hasSavedSession ? '登录档案已保存' : '登录平台') : '检查登录状态'}</button>}</div></header>

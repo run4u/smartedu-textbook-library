@@ -55,8 +55,8 @@ export type AppSettings = {
 export type TextbookBridge = {
   appVersion?: string;
   loadCatalog?: () => Promise<CatalogResult>;
-  getSessionStatus?: () => Promise<{ hasSavedSession: boolean }>;
-  login?: () => Promise<{ hasSavedSession: boolean; autoClosed?: boolean }>;
+  getSessionStatus?: () => Promise<{ hasSavedSession: boolean; expiresAt?: string }>;
+  login?: () => Promise<{ hasSavedSession: boolean; autoClosed?: boolean; expiresAt?: string }>;
   clearSession?: () => Promise<{ hasSavedSession: boolean }>;
   downloadState?: () => Promise<QueueState>;
   startDownload?: (resources: TextbookResource[]) => Promise<QueueState>;

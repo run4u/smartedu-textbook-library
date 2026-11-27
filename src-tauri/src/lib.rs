@@ -1,32 +1,43 @@
-#[cfg(windows)]
-mod browser_download;
+mod download;
 mod download_file;
-mod request_probe;
-mod response_route;
-#[cfg(windows)]
-use browser_download::start_browser_download;
+mod signing;
 
+use download::DownloadError;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use signing::Credentials;
 use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tauri::{
-    webview::DownloadEvent, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const VERSION_URL: &str =
     "https://s-file-2.ykt.cbern.com.cn/zxx/ndrs/resources/tch_material/version/data_version.json";
-const DETAIL_PROBE_SCRIPT: &str = include_str!("../scripts/detail-probe.js");
-const READ_DETAIL_PROBE_SCRIPT: &str = include_str!("../scripts/read-detail-probe.js");
+const PLATFORM_HOME: &str = "https://basic.smartedu.cn/";
+const LOGIN_WINDOW: &str = "smartedu-login";
+const SESSION_WINDOW: &str = "smartedu-session";
+const LOGIN_REQUIRED: &str = "尚未登录或登录已过期，请先点击右上角登录平台";
+// Reads the platform's own login token; values never leave the Rust process.
+const READ_TOKEN_SCRIPT: &str = r#"(() => {
+  try {
+    const tokens = [];
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index) || '';
+      if (/^ND_UC_AUTH-.*&token$/.test(key)) tokens.push(localStorage.getItem(key));
+    }
+    return { ready: document.readyState === 'complete', tokens };
+  } catch (_) {
+    return { ready: false, tokens: [] };
+  }
+})()"#;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,22 +54,6 @@ struct TextbookResource {
     update_time: String,
     size_bytes: u64,
     local_state: String,
-}
-
-struct BrowserDownloadFinished {
-    path: Option<PathBuf>,
-    success: bool,
-    error: Option<String>,
-}
-
-type BrowserDownloadSender =
-    Arc<Mutex<Option<tokio::sync::oneshot::Sender<BrowserDownloadFinished>>>>;
-
-fn download_receiver_active(sender: &BrowserDownloadSender) -> bool {
-    sender
-        .lock()
-        .map(|sender| sender.as_ref().is_some_and(|sender| !sender.is_closed()))
-        .unwrap_or(false)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -115,6 +110,8 @@ struct SettingsPatch {
 struct SessionStatus {
     has_saved_session: bool,
     auto_closed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -174,20 +171,12 @@ struct LibraryItem {
     exists: bool,
 }
 
-#[derive(Deserialize)]
-struct DetailProbe {
-    html: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    requests: Vec<request_probe::ObservedRequest>,
-    urls: Vec<String>,
-}
-
 struct AppState {
     settings: Mutex<AppSettings>,
     queue: Mutex<QueueState>,
     queue_runtime: Mutex<QueueRuntime>,
+    // In-memory only. The persistent copy stays in WebView2's own localStorage.
+    credentials: tokio::sync::Mutex<Option<Credentials>>,
     settings_path: PathBuf,
     catalog_cache_path: PathBuf,
     library_path: PathBuf,
@@ -225,13 +214,6 @@ fn attempt_id() -> String {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
-}
-
-struct AttemptFile(PathBuf);
-impl Drop for AttemptFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 fn ensure_worker_stopped(state: &AppState) -> Result<(), String> {
@@ -485,363 +467,132 @@ fn mark_downloaded(resources: &mut [TextbookResource], library_path: &PathBuf) {
     }
 }
 
-fn is_credential_cookie_name(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name == "UC_TOKEN"
-        || name.starts_with("UC_TOKEN-")
-        || name == "UC_SSO_TGC"
-        || name.starts_with("UC_SSO_TGC-")
-}
-
-fn is_platform_domain(domain: Option<&str>) -> bool {
-    domain.is_some_and(|value| {
-        let value = value.trim_start_matches('.').to_ascii_lowercase();
-        value == "smartedu.cn"
-            || value.ends_with(".smartedu.cn")
-            || value == "ykt.cbern.com.cn"
-            || value.ends_with(".ykt.cbern.com.cn")
-    })
-}
-
 fn is_platform_url(url: &tauri::Url) -> bool {
     url.host_str().is_some_and(|host| {
         let host = host.to_ascii_lowercase();
-        host == "smartedu.cn"
-            || host.ends_with(".smartedu.cn")
-            || host == "ykt.cbern.com.cn"
-            || host.ends_with(".ykt.cbern.com.cn")
+        url.scheme() == "https"
+            && (host == "smartedu.cn"
+                || host.ends_with(".smartedu.cn")
+                || host == "ykt.cbern.com.cn"
+                || host.ends_with(".ykt.cbern.com.cn"))
     })
 }
 
-fn is_secure_url(url: &tauri::Url) -> bool {
-    url.scheme() == "https"
+#[derive(Deserialize, Default)]
+struct TokenProbe {
+    #[serde(default)]
+    ready: bool,
+    #[serde(default)]
+    tokens: Vec<Option<String>>,
 }
 
-fn session_cookie_values(window: &WebviewWindow) -> Result<HashMap<String, String>, String> {
-    window
-        .cookies()
-        .map_err(|error| error.to_string())
-        .map(|cookies| {
-            cookies
-                .into_iter()
-                .filter(|cookie| {
-                    is_platform_domain(cookie.domain())
-                        && is_credential_cookie_name(cookie.name())
-                        && !cookie.value().is_empty()
-                        && cookie
-                            .expires_datetime()
-                            .map_or(true, |expires| expires > time::OffsetDateTime::now_utc())
-                })
-                .map(|cookie| {
-                    let key = format!(
-                        "{}:{}:{}",
-                        cookie.domain().unwrap_or_default(),
-                        cookie.path().unwrap_or_default(),
-                        cookie.name()
-                    );
-                    (key, cookie.value().to_string())
-                })
-                .collect()
-        })
-}
-
-fn cookie_window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
-    app.get_webview_window("smartedu-login")
-        .or_else(|| app.get_webview_window("main"))
-        .ok_or_else(|| "未找到可用的应用窗口".to_string())
-}
-
-fn detail_url(resource: &TextbookResource) -> Result<tauri::Url, String> {
-    let mut url = tauri::Url::parse("https://basic.smartedu.cn/tchMaterial/detail")
-        .map_err(|error| error.to_string())?;
-    url.query_pairs_mut()
-        .append_pair("contentId", &resource.content_id)
-        .append_pair("contentType", "assets_document")
-        .append_pair("catalogType", "tchMaterial")
-        .append_pair("subCatalog", "tchMaterial");
-    Ok(url)
-}
-
-fn find_pdf_url(text: &str, content_id: &str) -> Option<String> {
-    let normalized = text
-        .replace("&amp;", "&")
-        .replace("\\/", "/")
-        .replace("\\u002F", "/")
-        .replace("\\u002f", "/");
-    let pattern = Regex::new(r#"https?://[^\s\"'<>\\]+"#).ok()?;
-    let urls: Vec<&str> = pattern
-        .find_iter(&normalized)
-        .map(|item| item.as_str())
-        .collect();
-    let mut candidates = Vec::new();
-    for raw in urls {
-        let Ok(url) = reqwest::Url::parse(raw) else {
-            continue;
-        };
-        let candidate = if url.path().to_ascii_lowercase().ends_with("viewer.html") {
-            url.query_pairs()
-                .find(|(name, _)| name == "file")
-                .and_then(|(_, value)| url.join(&value).ok())
-        } else if url.path().to_ascii_lowercase().ends_with(".pdf") {
-            Some(url)
-        } else {
-            None
-        };
-        if let Some(candidate) = candidate.filter(is_secure_url) {
-            candidates.push(candidate.to_string());
-        }
+async fn read_token_probe(window: &WebviewWindow) -> Option<TokenProbe> {
+    let on_platform = window
+        .url()
+        .ok()
+        .is_some_and(|url| url.scheme() == "https" && url.host_str() == Some("basic.smartedu.cn"));
+    if !on_platform {
+        return None;
     }
-    // Rank actual PDF candidates, not every URL containing the content ID.
-    candidates
-        .iter()
-        .find(|url| url.contains(content_id))
-        .cloned()
-        .or_else(|| candidates.into_iter().next())
-}
-
-fn contains_pdf_header(bytes: &[u8]) -> bool {
-    download_file::has_pdf_signature(bytes)
-}
-
-fn byte_preview(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-async fn read_detail_probe(window: &WebviewWindow) -> Result<DetailProbe, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let sender = Mutex::new(Some(sender));
     window
-        .eval_with_callback(READ_DETAIL_PROBE_SCRIPT, move |result| {
-            if let Ok(mut sender) = sender.lock() {
-                if let Some(sender) = sender.take() {
-                    let _ = sender.send(result);
-                }
+        .eval_with_callback(READ_TOKEN_SCRIPT, move |result| {
+            if let Some(sender) = sender.lock().ok().and_then(|mut sender| sender.take()) {
+                let _ = sender.send(result);
             }
         })
-        .map_err(|error| error.to_string())?;
+        .ok()?;
     let result = tokio::time::timeout(Duration::from_secs(5), receiver)
         .await
-        .map_err(|_| "读取教材详情超时".to_string())?
-        .map_err(|_| "教材详情窗口提前关闭".to_string())?;
-    serde_json::from_str(&result).map_err(|error| format!("教材详情返回格式异常：{error}"))
+        .ok()?
+        .ok()?;
+    serde_json::from_str(&result).ok()
 }
 
-async fn resolve_pdf(
-    app: &tauri::AppHandle,
-    resource: &TextbookResource,
-    task_id: &str,
-    signal: &Arc<AtomicU8>,
-    download_target: PathBuf,
-) -> Result<
-    (
-        String,
-        String,
-        WebviewWindow,
-        tokio::sync::oneshot::Receiver<BrowserDownloadFinished>,
-        Arc<AtomicBool>,
-        BrowserDownloadSender,
-        Arc<Mutex<String>>,
-    ),
-    DownloadFailure,
-> {
-    let label = format!("smartedu-detail-{}", attempt_id());
-    let detail = detail_url(resource).map_err(DownloadFailure::Failed)?;
-    let (download_sender, download_receiver) = tokio::sync::oneshot::channel();
-    let download_sender: BrowserDownloadSender = Arc::new(Mutex::new(Some(download_sender)));
-    let callback_sender = download_sender.clone();
-    let download_started = Arc::new(AtomicBool::new(false));
-    let response_observation = Arc::new(Mutex::new(String::new()));
-    let callback_started = download_started.clone();
-    let callback_target = download_target.clone();
-    let native_probe = Arc::new(Mutex::new(request_probe::RequestProbe::default()));
-    // Install native request hooks before the first platform navigation.
+fn credentials_from(probe: &TokenProbe) -> Option<Credentials> {
+    signing::best_credentials(probe.tokens.iter().flatten().map(String::as_str))
+}
+
+// Loads the platform in a hidden window and reads its login token from localStorage.
+// The platform page may also renew the token while it runs.
+async fn probe_platform_token(app: &tauri::AppHandle) -> Result<Option<Credentials>, String> {
+    if let Some(window) = app.get_webview_window(LOGIN_WINDOW) {
+        if let Some(credentials) = read_token_probe(&window)
+            .await
+            .as_ref()
+            .and_then(credentials_from)
+        {
+            return Ok(Some(credentials));
+        }
+    }
+    if let Some(stale) = app.get_webview_window(SESSION_WINDOW) {
+        let _ = stale.destroy();
+    }
     let window = WebviewWindowBuilder::new(
         app,
-        &label,
-        WebviewUrl::External("about:blank".parse().unwrap()),
+        SESSION_WINDOW,
+        WebviewUrl::External(PLATFORM_HOME.parse().map_err(|error| format!("{error}"))?),
     )
-    .title("正在解析教材详情")
+    .title("正在检查平台登录状态")
     .visible(false)
-    .initialization_script_for_all_frames(DETAIL_PROBE_SCRIPT)
-    // The platform can redirect textbook PDFs to CDN hosts outside the
-    // login-domain allowlist. This hidden window only follows HTTPS URLs
-    // discovered from the authenticated textbook detail page.
-    .on_navigation(|url| url.as_str() == "about:blank" || is_secure_url(url))
-    .on_download(move |_webview, event| {
-        if cfg!(windows) {
-            // Windows response transport owns the file. Never allow a
-            // second browser download to write to the same destination.
-            return false;
-        }
-        match event {
-            DownloadEvent::Requested { destination, .. } => {
-                *destination = callback_target.clone();
-                callback_started.store(true, Ordering::Relaxed);
-            }
-            DownloadEvent::Finished { path, success, .. } => {
-                if let Ok(mut sender) = callback_sender.lock() {
-                    if let Some(sender) = sender.take() {
-                        let _ = sender.send(BrowserDownloadFinished {
-                            path,
-                            success,
-                            error: None,
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-        true
-    })
+    .focused(false)
+    .skip_taskbar(true)
+    .on_navigation(is_platform_url)
     .build()
-    .map_err(|error| DownloadFailure::Failed(format!("创建教材详情窗口失败：{error}")))?;
-    let result = async {
-        #[cfg(windows)]
-        request_probe::install(&window, native_probe.clone()).await.map_err(DownloadFailure::Failed)?;
-        window.navigate(detail.clone()).map_err(|error| DownloadFailure::Failed(error.to_string()))?;
-        let started = std::time::Instant::now();
-        let mut candidate_wait = request_probe::CandidateWait::default();
-        let mut last_url_count = 0;
-        let mut saw_auth = false;
-        let mut last_title = String::new();
-        let mut shown = false;
-        while started.elapsed() < Duration::from_secs(180) {
-            let directive = signal.load(Ordering::Relaxed);
-            if directive != DOWNLOAD_RUNNING {
-                return Err(DownloadFailure::Interrupted(directive));
-            }
-            if !shown && started.elapsed() >= Duration::from_secs(15) {
-                window.set_title("请确认登录并打开教材阅读页面，识别后将自动继续下载")
-                    .map_err(|error| DownloadFailure::Failed(error.to_string()))?;
-                window.show().map_err(|error| DownloadFailure::Failed(error.to_string()))?;
-                let _ = window.set_focus();
-                shown = true;
-                report_progress(app, task_id, "resolving", "请在弹出的教材详情窗口完成登录或阅读确认", None, None);
-            }
-            if app.get_webview_window(&label).is_none() {
-                return Err(DownloadFailure::Failed("教材详情窗口已关闭；请重试并完成平台登录或阅读确认".into()));
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let directive = signal.load(Ordering::Relaxed);
-            if directive != DOWNLOAD_RUNNING {
-                return Err(DownloadFailure::Interrupted(directive));
-            }
-            let probe = match read_detail_probe(&window).await {
-                Ok(value) => value,
-                Err(_) => DetailProbe { html: String::new(), title: String::new(), requests: Vec::new(), urls: Vec::new() },
-            };
-            if !probe.title.is_empty() { last_title = probe.title.chars().take(80).collect(); }
-            saw_auth |= probe.requests.iter().any(|request| !request.auth.is_empty())
-                || native_probe.lock().map(|probe| probe.has_auth()).unwrap_or(false);
-            let native_urls = native_probe.lock().map(|probe| probe.urls.clone()).unwrap_or_default();
-            last_url_count = probe.urls.iter().chain(native_urls.iter()).collect::<std::collections::HashSet<_>>().len();
-            let mut searchable = probe.html;
-            searchable.push('\n');
-            searchable.push_str(&probe.urls.join("\n"));
-            searchable.push('\n');
-            searchable.push_str(&native_urls.join("\n"));
-            if let Some(pdf_url) = find_pdf_url(&searchable, &resource.content_id) {
-                let exact_auth = native_probe.lock().ok().and_then(|probe| probe.auth_for(&pdf_url))
-                    .or_else(|| request_probe::auth_for(&probe.requests, &pdf_url));
-                // Wait from discovery of this candidate, not from navigation.
-                // Headers from unrelated API requests must never authorize a PDF.
-                if candidate_wait.ready(&pdf_url, started.elapsed(), exact_auth.is_some()) {
-                    return Ok((pdf_url, exact_auth.unwrap_or_default()));
-                }
-            } else {
-                candidate_wait.clear();
+    .map_err(|error| format!("无法检查登录状态：{error}"))?;
+    let started = Instant::now();
+    let mut ready_since: Option<Instant> = None;
+    let mut found = None;
+    while started.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let Some(probe) = read_token_probe(&window).await else {
+            continue;
+        };
+        if let Some(credentials) = credentials_from(&probe) {
+            found = Some(credentials);
+            break;
+        }
+        if probe.ready {
+            let since = *ready_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_secs(3) {
+                break;
             }
         }
-        Err(DownloadFailure::Failed(format!(
-            "未能从教材详情解析到 PDF 地址（捕获请求 {last_url_count} 个，授权信息{}）；页面标题：{last_title}；请在弹出的详情页完成登录或阅读确认后重试",
-            if saw_auth { "已出现" } else { "未出现" }
-        )))
     }
-    .await;
-    match result {
-        Ok((pdf_url, auth)) => Ok((
-            pdf_url,
-            auth,
-            window,
-            download_receiver,
-            download_started,
-            download_sender,
-            response_observation,
-        )),
-        Err(error) => {
-            let _ = window.close();
-            Err(error)
-        }
-    }
+    let _ = window.destroy();
+    Ok(found)
 }
 
-#[cfg(not(windows))]
-async fn start_browser_download(
-    window: &WebviewWindow,
-    pdf_url: &str,
-    auth: &str,
-    _referer: &str,
-    _target: PathBuf,
-    _finished_sender: BrowserDownloadSender,
-    _response_started: Arc<AtomicBool>,
-    _response_observation: Arc<Mutex<String>>,
-) -> Result<(), String> {
-    let pdf_url = serde_json::to_string(pdf_url).map_err(|error| error.to_string())?;
-    let auth = serde_json::to_string(auth).map_err(|error| error.to_string())?;
-    let script = format!(
-        r#"
-(() => {{
-  const state = window.__smarteduLiteDownload = {{
-    status: 'fetching', loaded: 0, total: 0, error: ''
-  }};
-  const request = new XMLHttpRequest();
-  request.open('GET', {pdf_url}, true);
-  request.responseType = 'blob';
-  request.withCredentials = true;
-  const auth = {auth};
-  if (auth) request.setRequestHeader('X-Nd-Auth', auth);
-  request.onprogress = (event) => {{
-    state.loaded = Number(event.loaded || 0);
-    state.total = Number(event.lengthComputable ? event.total : 0);
-  }};
-  request.onerror = () => {{
-    state.status = 'error';
-    state.error = '浏览器请求 PDF 失败，请检查网络后重试';
-  }};
-  request.onabort = () => {{
-    state.status = 'error';
-    state.error = '浏览器下载已中断';
-  }};
-  request.onload = () => {{
-    if (request.status < 200 || request.status >= 300) {{
-      state.status = 'error';
-      state.error = `浏览器请求 PDF 失败：HTTP ${{request.status}}`;
-      return;
-    }}
-    state.loaded = request.response.size;
-    if (!state.total) state.total = request.response.size;
-    state.status = 'saving';
-    const objectUrl = URL.createObjectURL(request.response);
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    link.download = 'textbook.pdf';
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
-  }};
-  request.send();
-  return true;
-}})()
-"#
-    );
-    window.eval(&script).map_err(|error| error.to_string())
+async fn current_credentials(
+    app: &tauri::AppHandle,
+    refresh: bool,
+) -> Result<Option<Credentials>, String> {
+    let state = app.state::<AppState>();
+    let mut cached = state.credentials.lock().await;
+    if !refresh {
+        if let Some(credentials) = cached.as_ref().filter(|credentials| credentials.is_valid()) {
+            return Ok(Some(credentials.clone()));
+        }
+    }
+    *cached = probe_platform_token(app).await?;
+    Ok(cached.clone())
+}
+
+fn format_expiry(credentials: &Credentials) -> Option<String> {
+    let millis = credentials.expires_at_ms?;
+    time::OffsetDateTime::from_unix_timestamp_nanos(millis as i128 * 1_000_000)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
+fn status_from(credentials: Option<&Credentials>, auto_closed: bool) -> SessionStatus {
+    SessionStatus {
+        has_saved_session: credentials.is_some(),
+        auto_closed,
+        expires_at: credentials.and_then(format_expiry),
+    }
 }
 
 fn sanitize_filename(value: &str) -> String {
@@ -966,20 +717,29 @@ async fn save_library_item(app: &tauri::AppHandle, item: LibraryItem) -> Result<
     .map_err(|error| error.to_string())
 }
 
+fn failure_message(error: DownloadError) -> DownloadFailure {
+    match error {
+        DownloadError::Interrupted(directive) => DownloadFailure::Interrupted(directive),
+        DownloadError::Unauthorized(detail) => {
+            DownloadFailure::Failed(format!("登录已失效，请重新登录后重试（{detail}）"))
+        }
+        DownloadError::Forbidden(detail) => {
+            DownloadFailure::Failed(format!("平台拒绝访问该教材，账号可能没有权限（{detail}）"))
+        }
+        DownloadError::Network(detail) => {
+            DownloadFailure::Failed(format!("网络中断，已保留进度，可重试继续（{detail}）"))
+        }
+        DownloadError::Failed(detail) => DownloadFailure::Failed(detail),
+    }
+}
+
 async fn download_single(
     app: tauri::AppHandle,
     resource: TextbookResource,
     task_id: String,
     signal: Arc<AtomicU8>,
 ) -> Result<(PathBuf, u64), DownloadFailure> {
-    report_progress(
-        &app,
-        &task_id,
-        "resolving",
-        "正在验证登录并解析教材详情",
-        None,
-        None,
-    );
+    report_progress(&app, &task_id, "resolving", "正在读取教材详情", None, None);
     let settings = app
         .state::<AppState>()
         .settings
@@ -991,157 +751,99 @@ async fn download_single(
         .await
         .map_err(|error| DownloadFailure::Failed(error.to_string()))?;
     let target = directory.join(output_filename(&resource, &settings.filename_template));
-    // A delayed callback must never overwrite or remove another attempt's file.
-    let part = PathBuf::from(format!(
-        "{}.{}.part",
-        target.to_string_lossy(),
-        attempt_id()
-    ));
-    let _attempt_file = AttemptFile(part.clone());
-    let (
-        pdf_url,
-        auth,
-        detail_window,
-        mut download_receiver,
-        download_started,
-        download_sender,
-        response_observation,
-    ) = resolve_pdf(&app, &resource, &task_id, &signal, part.clone()).await?;
-    let referer = detail_url(&resource)
+    let part = part_path(&resource, &settings);
+    let client = download::client().map_err(DownloadFailure::Failed)?;
+    let mut source = download::resolve(&client, &resource.content_id)
+        .await
+        .map_err(failure_message)?;
+    if source.size == 0 {
+        source.size = resource.size_bytes;
+    }
+    let total = (source.size > 0).then_some(source.size);
+    let mut credentials = current_credentials(&app, false)
+        .await
         .map_err(DownloadFailure::Failed)?
-        .to_string();
-    let directive = signal.load(Ordering::Relaxed);
-    if directive != DOWNLOAD_RUNNING {
-        download_receiver.close();
-        let _ = detail_window.close();
-        return Err(DownloadFailure::Interrupted(directive));
-    }
-    let start_result = start_browser_download(
-        &detail_window,
-        &pdf_url,
-        &auth,
-        &referer,
-        part.clone(),
-        download_sender,
-        download_started.clone(),
-        response_observation.clone(),
-    )
-    .await;
-    if let Err(error) = start_result {
-        download_receiver.close();
-        let _ = detail_window.close();
-        return Err(DownloadFailure::Failed(error));
-    }
-    report_progress(
-        &app,
-        &task_id,
-        "downloading",
-        "正在通过登录页面下载",
-        Some(0),
-        (resource.size_bytes > 0).then_some(resource.size_bytes),
-    );
-    let waiting_since = std::time::Instant::now();
-    let finished = loop {
+        .ok_or_else(|| DownloadFailure::Failed(LOGIN_REQUIRED.into()))?;
+    let mut refreshed = false;
+    let size = loop {
         let directive = signal.load(Ordering::Relaxed);
         if directive != DOWNLOAD_RUNNING {
-            download_receiver.close();
-            let _ = detail_window.close();
-            if directive == DOWNLOAD_CANCELED {
-                let _ = tokio::fs::remove_file(&part).await;
-            }
             return Err(DownloadFailure::Interrupted(directive));
         }
-        match download_receiver.try_recv() {
-            Ok(finished) => break finished,
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                let _ = detail_window.close();
-                return Err(DownloadFailure::Failed("浏览器下载窗口提前关闭".into()));
+        let progress_app = app.clone();
+        let progress_task = task_id.clone();
+        let mut on_progress = move |received: u64, total: Option<u64>| {
+            report_progress(
+                &progress_app,
+                &progress_task,
+                "downloading",
+                "正在下载",
+                Some(received),
+                total,
+            );
+        };
+        let result = download::download(
+            &client,
+            &source,
+            &credentials,
+            &part,
+            &signal,
+            &mut on_progress,
+        )
+        .await;
+        match result {
+            Ok(size) => break size,
+            Err(DownloadError::Unauthorized(_) | DownloadError::Forbidden(_)) if !refreshed => {
+                // The stored token may have been renewed or revoked; re-read it once.
+                refreshed = true;
+                report_progress(
+                    &app,
+                    &task_id,
+                    "resolving",
+                    "正在重新确认登录状态",
+                    None,
+                    total,
+                );
+                match current_credentials(&app, true)
+                    .await
+                    .map_err(DownloadFailure::Failed)?
+                {
+                    Some(next) => credentials = next,
+                    None => return Err(DownloadFailure::Failed(LOGIN_REQUIRED.into())),
+                }
             }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            Err(DownloadError::Interrupted(DOWNLOAD_CANCELED)) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(DownloadFailure::Interrupted(DOWNLOAD_CANCELED));
+            }
+            Err(error) => {
+                if matches!(error, DownloadError::Unauthorized(_)) {
+                    *app.state::<AppState>().credentials.lock().await = None;
+                }
+                return Err(failure_message(error));
+            }
         }
-        let started = download_started.load(Ordering::Relaxed);
-        if waiting_since.elapsed() > Duration::from_secs(300) {
-            download_receiver.close();
-            let _ = detail_window.close();
-            return Err(DownloadFailure::Failed(
-                "浏览器传输超过五分钟，任务已停止；可重试该教材".into(),
-            ));
-        }
-        if !started && waiting_since.elapsed() > Duration::from_secs(30) {
-            download_receiver.close();
-            let _ = detail_window.close();
-            let observation = response_observation
-                .lock()
-                .map(|value| value.clone())
-                .unwrap_or_default();
-            return Err(DownloadFailure::Failed(if observation.is_empty() {
-                "WebView2 未捕获到 PDF 响应；详情页可能返回了不同的资源地址".into()
-            } else {
-                format!("WebView2 未能读取 PDF 响应（最后候选：{observation}）")
-            }));
-        }
-        let received = tokio::fs::metadata(&part)
-            .await
-            .map(|metadata| metadata.len())
-            .unwrap_or_default();
-        report_progress(
-            &app,
-            &task_id,
-            "downloading",
-            if started {
-                "正在通过登录页面下载"
-            } else {
-                "正在启动浏览器下载"
-            },
-            Some(received),
-            (resource.size_bytes > 0).then_some(resource.size_bytes),
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
     };
-    let _ = detail_window.close();
-    if !finished.success {
-        let _ = tokio::fs::remove_file(&part).await;
-        return Err(DownloadFailure::Failed(
-            finished
-                .error
-                .unwrap_or_else(|| "浏览器未能完成 PDF 下载".into()),
-        ));
-    }
-    let downloaded_path = finished.path.unwrap_or_else(|| part.clone());
-    if downloaded_path != part && tokio::fs::metadata(&part).await.is_err() {
-        tokio::fs::rename(&downloaded_path, &part)
-            .await
-            .map_err(|error| DownloadFailure::Failed(error.to_string()))?;
-    }
-    let received = tokio::fs::metadata(&part)
-        .await
-        .map_err(|error| DownloadFailure::Failed(format!("未找到浏览器下载文件：{error}")))?
-        .len();
-    let total = resource.size_bytes.max(received);
-    let directive = signal.load(Ordering::Relaxed);
-    if directive != DOWNLOAD_RUNNING {
-        if directive == DOWNLOAD_CANCELED {
-            let _ = tokio::fs::remove_file(&part).await;
-        }
-        return Err(DownloadFailure::Interrupted(directive));
-    }
     report_progress(
         &app,
         &task_id,
         "verifying",
         "正在校验文件",
-        Some(received),
-        Some(total),
+        Some(size),
+        total.or(Some(size)),
     );
     let commit_part = part.clone();
     let commit_target = target.clone();
-    let expected_size = resource.size_bytes;
+    let expected_size = source.size;
     let size = tauri::async_runtime::spawn_blocking(move || {
         download_file::validate_and_commit(&commit_part, &commit_target, expected_size)
     })
     .await
     .map_err(|error| DownloadFailure::Failed(error.to_string()))?
-    .map_err(|error| DownloadFailure::Failed(format!("教材文件校验或保存失败：{error}")))?;
+    .map_err(|error| {
+        let _ = fs::remove_file(&part);
+        DownloadFailure::Failed(format!("教材文件校验或保存失败：{error}"))
+    })?;
     save_library_item(
         &app,
         LibraryItem {
@@ -1283,78 +985,53 @@ fn update_settings(
 
 #[tauri::command]
 async fn session_status(app: tauri::AppHandle) -> Result<SessionStatus, String> {
-    let cookies = session_cookie_values(&cookie_window(&app)?)?;
-    Ok(SessionStatus {
-        has_saved_session: !cookies.is_empty(),
-        auto_closed: false,
-    })
+    let credentials = current_credentials(&app, false).await?;
+    Ok(status_from(credentials.as_ref(), false))
 }
 
 #[tauri::command]
 async fn open_login(app: tauri::AppHandle) -> Result<SessionStatus, String> {
-    let baseline = session_cookie_values(&cookie_window(&app)?)?;
-    if let Some(window) = app.get_webview_window("smartedu-login") {
+    if let Some(window) = app.get_webview_window(LOGIN_WINDOW) {
         window.set_focus().map_err(|error| error.to_string())?;
     } else {
         WebviewWindowBuilder::new(
             &app,
-            "smartedu-login",
-            WebviewUrl::External(
-                "https://basic.smartedu.cn/"
-                    .parse()
-                    .map_err(|error| format!("{error}"))?,
-            ),
+            LOGIN_WINDOW,
+            WebviewUrl::External(PLATFORM_HOME.parse().map_err(|error| format!("{error}"))?),
         )
-        .title("登录国家智慧教育平台 - 轻量版原型")
+        .title("登录国家智慧教育平台 - 轻量版")
         .inner_size(1080.0, 760.0)
         .min_inner_size(820.0, 600.0)
         .on_navigation(is_platform_url)
         .build()
         .map_err(|error| error.to_string())?;
     }
+    let mut found: Option<Credentials> = None;
+    let mut stable_since = Instant::now();
     let mut auto_closed = false;
-    let mut stable_credentials = HashMap::new();
-    let mut stable_since = std::time::Instant::now();
-    while app.get_webview_window("smartedu-login").is_some() {
+    while let Some(window) = app.get_webview_window(LOGIN_WINDOW) {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let Some(window) = app.get_webview_window("smartedu-login") else {
-            break;
-        };
-        let Ok(current) = session_cookie_values(&window) else {
-            continue;
-        };
-        let has_new_credential = current
-            .iter()
-            .any(|(key, value)| baseline.get(key) != Some(value));
-        // SSO tickets can arrive before the textbook application's token.
-        // Keep the window alive until the redirect completes and cookies settle.
-        if current != stable_credentials {
-            stable_credentials = current.clone();
-            stable_since = std::time::Instant::now();
+        let current = read_token_probe(&window)
+            .await
+            .as_ref()
+            .and_then(credentials_from);
+        if current != found {
+            found = current;
+            stable_since = Instant::now();
         }
-        let ready = window.url().ok().is_some_and(|url| {
-            url.scheme() == "https" && url.host_str() == Some("basic.smartedu.cn")
-        });
-        let has_app_token = current.keys().any(|key| {
-            let name = key
-                .rsplit(':')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            name == "UC_TOKEN" || name.starts_with("UC_TOKEN-")
-        });
-        if has_new_credential
-            && has_app_token
-            && ready
-            && stable_since.elapsed() >= Duration::from_secs(3)
-        {
+        // Close only once a usable, unexpired token has settled for a moment.
+        if found.is_some() && stable_since.elapsed() >= Duration::from_secs(2) {
             auto_closed = true;
-            window.close().map_err(|error| error.to_string())?;
+            let _ = window.close();
+            break;
         }
     }
-    let mut status = session_status(app).await?;
-    status.auto_closed = auto_closed;
-    Ok(status)
+    let credentials = match found {
+        Some(credentials) => Some(credentials),
+        None => probe_platform_token(&app).await?,
+    };
+    *app.state::<AppState>().credentials.lock().await = credentials.clone();
+    Ok(status_from(credentials.as_ref(), auto_closed))
 }
 
 #[tauri::command]
@@ -1367,13 +1044,13 @@ async fn clear_session(app: tauri::AppHandle) -> Result<SessionStatus, String> {
         }
         ensure_worker_stopped(&state)?;
     }
-    cookie_window(&app)?
+    *app.state::<AppState>().credentials.lock().await = None;
+    app.get_webview_window(LOGIN_WINDOW)
+        .or_else(|| app.get_webview_window("main"))
+        .ok_or_else(|| "未找到可用的应用窗口".to_string())?
         .clear_all_browsing_data()
         .map_err(|error| error.to_string())?;
-    Ok(SessionStatus {
-        has_saved_session: false,
-        auto_closed: false,
-    })
+    Ok(status_from(None, false))
 }
 #[tauri::command]
 fn download_state(state: tauri::State<'_, AppState>) -> Result<QueueState, String> {
@@ -1964,6 +1641,7 @@ pub fn run() {
                 settings: Mutex::new(settings),
                 queue: Mutex::new(queue),
                 queue_runtime: Mutex::new(QueueRuntime::default()),
+                credentials: tokio::sync::Mutex::new(None),
                 settings_path,
                 catalog_cache_path: data_dir.join("catalog-cache.json"),
                 library_path: data_dir.join("library.json"),
@@ -2001,10 +1679,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        contains_pdf_header, find_pdf_url, is_credential_cookie_name, is_platform_domain,
-        output_filename, TextbookResource,
-    };
+    use super::{is_platform_url, output_filename, TextbookResource};
 
     fn resource() -> TextbookResource {
         TextbookResource {
@@ -2024,45 +1699,13 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_only_platform_credential_cookie_names() {
-        assert!(is_credential_cookie_name("UC_TOKEN"));
-        assert!(is_credential_cookie_name("UC_TOKEN-abc-product"));
-        assert!(is_credential_cookie_name("UC_SSO_TGC"));
-        assert!(is_credential_cookie_name("UC_SSO_TGC-login"));
-        assert!(!is_credential_cookie_name("UC_TOKENIZED"));
-        assert!(!is_credential_cookie_name("session_id"));
-    }
-
-    #[test]
-    fn recognizes_only_smartedu_platform_domains() {
-        assert!(is_platform_domain(Some(".smartedu.cn")));
-        assert!(is_platform_domain(Some("basic.smartedu.cn")));
-        assert!(is_platform_domain(Some("s-file-2.ykt.cbern.com.cn")));
-        assert!(!is_platform_domain(Some("smartedu.cn.example.com")));
-        assert!(!is_platform_domain(None));
-    }
-
-    #[test]
-    fn finds_pdf_in_viewer_and_direct_urls() {
-        let id = "abcdefgh-1234-5678-90ab-cdef01234567";
-        let viewer = format!(
-            "https://example.com/viewer.html?file=https%3A%2F%2Fcdn.example.com%2F{id}%2Fbook.pdf"
-        );
-        assert_eq!(
-            find_pdf_url(&viewer, id).as_deref(),
-            Some("https://cdn.example.com/abcdefgh-1234-5678-90ab-cdef01234567/book.pdf")
-        );
-        assert_eq!(
-            find_pdf_url("https:\\/\\/cdn.example.com\\/book.pdf", id).as_deref(),
-            Some("https://cdn.example.com/book.pdf")
-        );
-    }
-
-    #[test]
-    fn recognizes_pdf_header_within_initial_bytes() {
-        assert!(contains_pdf_header(b"%PDF-1.7\n"));
-        assert!(!contains_pdf_header(b"\xef\xbb\xbf%PDF-1.7\n"));
-        assert!(!contains_pdf_header(b"<!doctype html>"));
+    fn login_window_stays_on_https_platform_hosts() {
+        let allowed = |url: &str| is_platform_url(&url.parse().unwrap());
+        assert!(allowed("https://basic.smartedu.cn/"));
+        assert!(allowed("https://sso.basic.smartedu.cn/login"));
+        assert!(allowed("https://s-file-2.ykt.cbern.com.cn/x.json"));
+        assert!(!allowed("http://basic.smartedu.cn/"));
+        assert!(!allowed("https://smartedu.cn.example.com/"));
     }
 
     #[test]
@@ -2091,6 +1734,7 @@ mod tests {
                 )),
                 queue: std::sync::Mutex::new(super::idle_queue()),
                 queue_runtime: std::sync::Mutex::new(super::QueueRuntime::default()),
+                credentials: tokio::sync::Mutex::new(None),
                 settings_path: self.0.join("settings.json"),
                 catalog_cache_path: self.0.join("catalog.json"),
                 library_path: self.0.join("library.json"),
@@ -2102,22 +1746,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[test]
-    fn old_attempt_cleanup_preserves_retry_and_completed_book() {
-        let dir = TestDirectory::new();
-        let old = dir.0.join(format!("book.{}.part", super::attempt_id()));
-        let retry = dir.0.join(format!("book.{}.part", super::attempt_id()));
-        let target = dir.0.join("book.pdf");
-        assert_ne!(old, retry);
-        std::fs::write(&old, b"old attempt").unwrap();
-        std::fs::write(&retry, b"new attempt").unwrap();
-        std::fs::write(&target, b"completed book").unwrap();
-        drop(super::AttemptFile(old.clone()));
-        assert!(!old.exists());
-        assert_eq!(std::fs::read(retry).unwrap(), b"new attempt");
-        assert_eq!(std::fs::read(target).unwrap(), b"completed book");
     }
 
     #[test]
@@ -2154,31 +1782,5 @@ mod tests {
             reset.effective_download_directory,
             reset.default_download_directory
         );
-    }
-    #[test]
-    fn detail_link_does_not_hide_a_pdf_without_content_id() {
-        let text =
-            "https://basic.smartedu.cn/detail?contentId=book-id https://cdn.example/book.pdf";
-        assert_eq!(
-            find_pdf_url(text, "book-id").as_deref(),
-            Some("https://cdn.example/book.pdf")
-        );
-    }
-
-    #[test]
-    fn viewer_resolves_relative_pdf_and_rejects_unsafe_scheme() {
-        assert_eq!(
-            find_pdf_url(
-                "https://cdn.example/viewer.html?file=%2Fbooks%2Fbook.pdf",
-                "id"
-            )
-            .as_deref(),
-            Some("https://cdn.example/books/book.pdf")
-        );
-        assert!(find_pdf_url(
-            "https://cdn.example/viewer.html?file=javascript%3Aalert(1)",
-            "id"
-        )
-        .is_none());
     }
 }

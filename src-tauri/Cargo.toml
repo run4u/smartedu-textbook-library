@@ -24,14 +24,12 @@ log = "0.4"
 tauri = { version = "2.11.3" }
 tauri-plugin-log = "2"
 reqwest = { version = "0.12", features = ["json", "stream"] }
-tokio = { version = "1", features = ["fs", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "sync", "time"] }
 futures-util = "0.3"
 regex = "1"
-time = { version = "0.3", features = ["formatting"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-
-[target.'cfg(windows)'.dependencies]
-webview2-com = "0.38.2"
-windows = { version = "0.61", features = ["Win32_System_Com"] }
-windows-core = "0.61"
+sha2 = "0.10"
+base64 = "0.22"
+percent-encoding = "2"

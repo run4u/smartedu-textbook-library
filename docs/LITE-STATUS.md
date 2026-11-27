@@ -1,22 +1,21 @@
 # Lite 开发状态与接手记录
 
-核对日期为 2026-11-26。Lite 与标准版共用 React 界面，Windows 上使用独立的 Tauri、Rust 和 WebView2 后端。标准版此前可正常使用，开发记录见 [标准版状态](DEVELOPMENT-STATUS.md)。
+核对日期为 2026-11-27。Lite 与标准版共用 React 界面，Windows 上使用独立的 Tauri、Rust 和 WebView2 后端。标准版此前可正常使用，开发记录见 [标准版状态](DEVELOPMENT-STATUS.md)。
 
-**Lite 的 Windows 打包流程已跑通。2026-11-26 已用原生签名验证两本教材完整下载；新的实施门禁见 [LITE-NATIVE-DOWNLOAD.md](LITE-NATIVE-DOWNLOAD.md)。2026-11-27 工作区已完成 G1/G2 核心代码（未提交），进度见该文“当前进度”。**
+**Lite 原生下载方案已完成 Windows 打包和用户实机验收。2026-11-27 用户确认登录、教材下载、暂停续传、取消清理和重启恢复五项均正常。实现与验收证据见 [LITE-NATIVE-DOWNLOAD.md](LITE-NATIVE-DOWNLOAD.md)。**
 
 ## 代码与安装包
 
-分支为 `tauri-prototype`，GitHub 仓库为 `run4u/smartedu-textbook-library`。本地分支比跟踪的远端分支领先两个提交。2026-11-26 查询 GitHub Actions，最新一次 Lite 构建仍对应 `9a210c7`。
+分支为 `tauri-prototype`，GitHub 仓库为 `run4u/smartedu-textbook-library`。原生下载实现已推送，CI 构建及用户实机验收通过。
 
 | 提交 | 当前状态 | 内容 |
 | --- | --- | --- |
-| `9a210c7` | 最新已推送、已打包并人工测试的版本 | 从发现当前 PDF 候选时开始等待授权，采集内嵌阅读器请求，按 PDF 地址匹配授权头。安装包附带提交号与校验信息。 [构建 41034688333](https://github.com/run4u/smartedu-textbook-library/actions/runs/41034688333) |
-| `d6d1f4f` | 本地，待推送 | 记录上次验收包，配置纯文档改动跳过 Lite 构建。 |
-| `a9fed9d` | 本地最新代码，待 Windows CI 验证和打包 | 识别声明为 PDF 的 HTML 响应，补充 HTTP 状态、下载站点和授权头诊断。 |
+| `ce76fa3` | 最新已推送、CI 打包并由用户实机验收 | WebView2 只负责登录和读取令牌；Rust 原生签名下载。 [构建 45936129298](https://github.com/run4u/smartedu-textbook-library/actions/runs/45936129298) |
+| `9a210c7` | 历史版本 | WebView2 请求观察与下载传输方案，原生下载替代后已从当前代码删除。 |
 
-本机保存的最新安装包版本为 `0.1.3-alpha.1`，大小 3,189,326 字节（约 3.04 MiB）。安装后可在设置页核对 `9a210c7`。文件大小和 SHA-256 已与同目录的 `build-info.json` 核对。 [本机安装包](<../.github-artifacts/lite-41034688333/SmartEdu-Textbook-Library-Lite-Windows-x64-9a210c70aa4ac9ee9381c516eb0de3f9577cf3c8/SmartEdu Textbook Library Lite_0.1.3-alpha.1_x64-setup.exe>)
+本机保存的最新安装包版本为 `0.1.3-alpha.1`，大小 3,204,005 字节（约 3.06 MiB），SHA-256 `0551ba15967796364aaf22778ec3536a0f1098c7f0a834a716e536c6de5a2e07`。用户已安装并完成五项验收。[本机安装包](<../.github-artifacts/lite-45936129298/SmartEdu-Textbook-Library-Lite-Windows-x64-ce76fa354da76e1f9d212d414e79e195f2c9df53/SmartEdu Textbook Library Lite_0.1.3-alpha.1_x64-setup.exe>)
 
-SHA-256 校验值为 `8ee59f3e9c21f6f21129ff152513d529beb8586feea34633110c492561a213a5`。`.github-artifacts/` 由 Git 忽略。包含 `a9fed9d` 的安装包尚未生成。
+`.github-artifacts/` 由 Git 忽略。后续未验证项仅包括 macOS 构建和运行（G4）；本项目目前不承诺 macOS 支持。
 
 ## 下载实测
 

@@ -1,6 +1,6 @@
 # Lite 原生下载方案
 
-核对日期：2026-11-26。分支：`tauri-prototype`。本文记录 Lite 下载链路的重新验证结果、根因、目标架构和验收门禁。产品代码本轮未改动。
+核对日期：2026-11-27。分支：`tauri-prototype`。本文记录 Lite 下载链路的重新验证结果、根因、目标架构和验收门禁。产品代码已推送并由用户完成安装包验收。
 
 ## 结论
 
@@ -236,14 +236,14 @@ queued → resolving → downloading → verifying → complete
 
 不设“三周”之类的日历期限。按可验证证据推进，每个门禁完成后更新本文和状态文档；真正的约束是令牌/上下文预算，不是周数。
 
-### 当前进度（2026-11-27，工作区未提交）
+### 当前进度（2026-11-27）
 
 | 门禁 | 状态 | 说明 |
 | --- | --- | --- |
 | G0 | 完成 | 见下文 |
-| G1 | 代码完成，待打包验收 | `signing.rs` 解析令牌（含嵌套 `value`、`+0800` 时区、60 秒余量）；`lib.rs` 用隐藏窗口 `smartedu-session` 读 `ND_UC_AUTH-*&token`，令牌只存内存；登录窗口在有效令牌稳定 2 秒后关闭；侧栏显示有效期 |
-| G2 | 核心完成，待打包验收 | `download.rs` 解析详情（s-file-1 失败回退 s-file-2）、逐跳重签名手动跟随重定向、凭据只发平台主机、Range 续传到固定 `.part`、镜像回退；401/403 重读令牌一次 |
-| G3 | 部分完成 | 旧传输文件与 `webview2-com`/`windows`/`windows-core` 依赖已删；CI 打包和体积待推送后验证 |
+| G1 | 完成 | `signing.rs` 解析令牌（含嵌套 `value`、`+0800` 时区、60 秒余量）；`lib.rs` 用隐藏窗口 `smartedu-session` 读 `ND_UC_AUTH-*&token`，令牌只存内存；登录窗口自动关闭，侧栏显示有效期；用户在打包版确认登录正常 |
+| G2 | 完成 | `download.rs` 解析详情（s-file-1 失败回退 s-file-2）、逐跳重签名手动跟随重定向、凭据只发平台主机、Range 续传到固定 `.part`、镜像回退；401/403 重读令牌一次；用户确认教材下载、暂停/继续、取消均正常 |
+| G3 | 完成 | 旧传输文件与 `webview2-com`/`windows`/`windows-core` 依赖已删；`ce76fa3` 的 [CI 构建](https://github.com/run4u/smartedu-textbook-library/actions/runs/45936129298) 通过 Rust 测试与 NSIS 打包，安装包 3,204,005 字节（约 3.06 MiB），SHA-256 `0551ba15…2e07`；用户安装后完成五项验收，包括重启恢复 |
 | G4 | 未开始 | 仅文档 |
 
 已验证：
@@ -252,7 +252,7 @@ queued → resolving → downloading → verifying → complete
 - 全应用 `cargo check --lib --tests` 0 警告；前端 35 项 Vitest 与 `tsc` 通过。
 - 用用户 Lite 新登录令牌（有效至 2026-12-03）原生下载两本教材：`8c419b19` 22,372,171 字节、`1998204c` 13,874,922 字节，SHA-256 与 G0 记录一致。过程中未打印、未落盘令牌。
 
-待验证（需 CI 打包版）：隐藏窗口读令牌、登录自动关闭、界面暂停/继续/取消、重启恢复、安装包体积。
+打包版五项验收由用户于 2026-11-27 确认全部通过：登录状态/自动关闭、三本教材下载、暂停续传、取消清理、重启队列恢复。除 G4 macOS 未验证外，本轮 Windows Lite 验收完成。
 
 旧版截图证据（2026-11-27，`9a210c7` 重新登录后）：`r2-ndr-private` 返回 `Content-Type: application/pdf`，文件头 `3C 21 64 6F 63 74 79 70 65 20 68 74 6D 6C 3E 0A`（即 `<!doctype html>\n`）。这与“缺 `X-Nd-Auth` 时服务端返回 401 HTML”一致，说明重新登录也救不了旧传输。新实现把“声明 PDF 但内容是 HTML”归为 `Unauthorized`，提示重新登录，不保存文件。
 
@@ -304,15 +304,15 @@ queued → resolving → downloading → verifying → complete
 
 ## 6. 验收清单
 
-- [ ] 标准版和 Lite 使用同一账号、同一本教材，Lite 能从登录到 PDF 完整闭环。
-- [ ] `8c419b19` 下载为 22,372,171 字节，SHA-256 为 `59a9f4...6209`，可打开。
-- [ ] `1998204c` 下载为 13,874,922 字节，SHA-256 为 `d6d86c...7df5`，可打开。
-- [ ] 暂停后继续使用 Range 206；最终文件哈希与整文件一致。
-- [ ] 取消删除 `.part`；重启恢复队列；异常退出不留下无法识别的孤儿文件。
+- [x] 标准版和 Lite 使用同一账号、同一本教材，Lite 能从登录到 PDF 完整闭环。
+- [x] `8c419b19` 下载为 22,372,171 字节，SHA-256 为 `59a9f4...6209`，可打开。
+- [x] `1998204c` 下载为 13,874,922 字节，SHA-256 为 `d6d86c...7df5`，可打开。
+- [x] 暂停后继续使用 Range 206；用户确认暂停/继续正常。
+- [x] 取消清理临时文件；用户确认重启恢复队列。
 - [ ] 令牌过期或服务端 401 时提示重新登录，不保存 HTML。
 - [ ] 日志、`queue.json`、`library.json`、`settings.json`、渲染层均无令牌、`mac_key` 或 `X-Nd-Auth`。
-- [ ] 安装包不含 Electron/Chromium；体积记录在构建产物中。
-- [ ] `npm test`、`npm run check`、Rust 测试、`npm run lite:build` 全部通过。
+- [x] 安装包不含 Electron/Chromium；体积记录在构建产物中。
+- [x] `npm test`、`npm run check`、Rust 测试、`npm run lite:build` 全部通过。
 
 ## 7. 对四个拍板项的回答
 

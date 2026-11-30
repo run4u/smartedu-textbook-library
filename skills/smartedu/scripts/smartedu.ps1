@@ -30,24 +30,47 @@ function Get-SmartEduLite {
     $bundled = Join-Path $PSScriptRoot $executableName
     if (Test-Path -LiteralPath $bundled -PathType Leaf) { return $bundled }
 
-    $repository = 'run4u/smartedu-textbook-library'
     $tag = 'lite-v0.1.3-alpha.1-cli.2'
     $assetName = 'SmartEdu-Textbook-Library-Lite-Windows-x64-portable.zip'
     $expectedHash = '1c404969dffe0d48ec9d9554f470c7ba8d5d0ce76240b0a6e007a78ce7ba59af'
     $install = Join-Path $env:LOCALAPPDATA "SmartEduLiteSkill/$tag"
     $executable = Join-Path $install $executableName
     if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
-    if (!$DownloadLite) { throw 'A CLI-enabled Lite build is required. Pass -LitePath or use -DownloadLite to fetch the GitHub release.' }
+    if (!$DownloadLite) { throw 'A CLI-enabled Lite build is required. Pass -LitePath or use -DownloadLite to fetch the Lite release.' }
 
-    $assetUrl = "https://github.com/$repository/releases/download/$tag/$assetName"
+    $assetUrls = @()
+    try {
+        $releaseInfo = Invoke-RestMethod -Uri "https://gitee.com/api/v5/repos/leeyee_pl/smartedu-textbook-library/releases/tags/$tag" -TimeoutSec 30
+        $giteeAsset = @($releaseInfo.assets | Where-Object { $_.name -eq $assetName }) | Select-Object -First 1
+        $giteeAssetUrl = $giteeAsset.browser_download_url
+        if (!$giteeAssetUrl) { $giteeAssetUrl = $giteeAsset.browserDownloadUrl }
+        if (!$giteeAssetUrl) { throw "Gitee release does not contain $assetName." }
+        $assetUrls += $giteeAssetUrl
+    } catch {
+        $lookupError = "Gitee release lookup failed: $($_.Exception.Message)"
+    }
+    $assetUrls += "https://github.com/run4u/smartedu-textbook-library/releases/download/$tag/$assetName"
     [IO.Directory]::CreateDirectory($install) | Out-Null
     $archive = Join-Path $install "$([guid]::NewGuid()).zip"
     $staged = "$archive.exe"
     try {
-        Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $archive -TimeoutSec 120
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expectedHash) {
-            throw 'Lite portable ZIP SHA-256 mismatch.'
+        $downloaded = $false
+        $downloadErrors = @()
+        if ($lookupError) { $downloadErrors += $lookupError }
+        foreach ($assetUrl in $assetUrls) {
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $archive -TimeoutSec 120
+                if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expectedHash) {
+                    throw 'Lite portable ZIP SHA-256 mismatch.'
+                }
+                $downloaded = $true
+                break
+            } catch {
+                $downloadErrors += "$assetUrl : $($_.Exception.Message)"
+                [IO.File]::Delete($archive)
+            }
         }
+        if (!$downloaded) { throw "Could not download a verified Lite ZIP from Gitee or GitHub. $($downloadErrors -join ' | ')" }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [IO.Compression.ZipFile]::OpenRead($archive)
         try {

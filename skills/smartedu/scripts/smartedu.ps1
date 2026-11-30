@@ -31,7 +31,7 @@ function Get-SmartEduLite {
     if (Test-Path -LiteralPath $bundled -PathType Leaf) { return $bundled }
 
     $repository = 'run4u/smartedu-textbook-library'
-    $tag = 'lite-v0.1.3-alpha.1-cli.1'
+    $tag = 'lite-v0.1.3-alpha.1-cli.2'
     $assetName = 'SmartEdu-Textbook-Library-Lite-Windows-x64-portable.zip'
     $install = Join-Path $env:LOCALAPPDATA "SmartEduLiteSkill/$tag"
     $executable = Join-Path $install $executableName

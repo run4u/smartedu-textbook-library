@@ -44,7 +44,7 @@ The macOS experimental package is not included in this GitHub Release. Apple Sil
 
 ## Windows Skill and CLI
 
-On Windows x64, ask Codex to install `smartedu` with `$skill-installer` using the [tagged skill directory](https://github.com/run4u/smartedu-textbook-library/tree/lite-v0.1.3-alpha.1-cli.1/skills/smartedu). Then ask `$smartedu` to find or download a textbook. The skill downloads, verifies, and launches Lite as needed. Sign in through the Lite window when prompted, then continue in the conversation. First use requires access to GitHub and the Microsoft Edge WebView2 Runtime.
+On Windows x64, ask Codex to install `smartedu` with `$skill-installer` using the [tagged skill directory](https://github.com/run4u/smartedu-textbook-library/tree/lite-v0.1.3-alpha.1-cli.2/skills/smartedu). Then ask `$smartedu` to find or download a textbook. The skill downloads, verifies, and launches Lite as needed. Sign in through the Lite window when prompted, then continue in the conversation. First use requires access to GitHub and the Microsoft Edge WebView2 Runtime.
 
 Other agents can use the same skill if they support `SKILL.md` and local PowerShell execution. The Lite portable ZIP includes `smartedu.ps1` for direct use. See the [Windows Skill and CLI instructions](README.zh-CN.md#windows-skill-和-cli).
 

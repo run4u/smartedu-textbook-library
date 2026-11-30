@@ -61,11 +61,18 @@ jobs:
           Compress-Archive -LiteralPath @($executable.Path, 'skills/smartedu/scripts/smartedu.ps1', 'LICENSE', 'NOTICE') -DestinationPath $portable
           $smokeDir = Join-Path $env:RUNNER_TEMP 'smartedu-portable-smoke'
           Expand-Archive -LiteralPath $portable -DestinationPath $smokeDir
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $smokeDir 'webview-data'
           $process = Start-Process -FilePath (Join-Path $smokeDir 'smartedu-library-lite.exe') -WindowStyle Hidden -PassThru
           try {
             $reply = pwsh -NoProfile -ExecutionPolicy RemoteSigned -File (Join-Path $smokeDir 'smartedu.ps1') version | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or !$reply.ok -or $reply.data.protocol -ne 1) {
               throw 'Portable Lite CLI handshake failed.'
+            }
+            foreach ($attempt in 1..2) {
+              $reply = pwsh -NoProfile -ExecutionPolicy RemoteSigned -File (Join-Path $smokeDir 'smartedu.ps1') session | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or !$reply.ok -or $reply.data.hasSavedSession -ne $false) {
+                throw "Clean Lite session check $attempt failed: $($reply.error)"
+              }
             }
           } finally {
             if (!$process.HasExited) { Stop-Process -Id $process.Id }

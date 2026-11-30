@@ -25,7 +25,6 @@ const VERSION_URL: &str =
     "https://s-file-2.ykt.cbern.com.cn/zxx/ndrs/resources/tch_material/version/data_version.json";
 const PLATFORM_HOME: &str = "https://basic.smartedu.cn/";
 const LOGIN_WINDOW: &str = "smartedu-login";
-const SESSION_WINDOW: &str = "smartedu-session";
 const LOGIN_REQUIRED: &str = "尚未登录或登录已过期，请先点击右上角登录平台";
 // Reads the platform's own login token; values never leave the Rust process.
 const READ_TOKEN_SCRIPT: &str = r#"(() => {
@@ -528,12 +527,11 @@ async fn probe_platform_token(app: &tauri::AppHandle) -> Result<Option<Credentia
             return Ok(Some(credentials));
         }
     }
-    if let Some(stale) = app.get_webview_window(SESSION_WINDOW) {
-        let _ = stale.destroy();
-    }
+    static NEXT_SESSION_WINDOW: AtomicU64 = AtomicU64::new(0);
+    let session_number = NEXT_SESSION_WINDOW.fetch_add(1, Ordering::Relaxed);
     let window = WebviewWindowBuilder::new(
         app,
-        SESSION_WINDOW,
+        format!("smartedu-session-{session_number}"),
         WebviewUrl::External(PLATFORM_HOME.parse().map_err(|error| format!("{error}"))?),
     )
     .title("正在检查平台登录状态")

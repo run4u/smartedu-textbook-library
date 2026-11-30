@@ -33,18 +33,13 @@ function Get-SmartEduLite {
     $repository = 'run4u/smartedu-textbook-library'
     $tag = 'lite-v0.1.3-alpha.1-cli.2'
     $assetName = 'SmartEdu-Textbook-Library-Lite-Windows-x64-portable.zip'
+    $expectedHash = '1c404969dffe0d48ec9d9554f470c7ba8d5d0ce76240b0a6e007a78ce7ba59af'
     $install = Join-Path $env:LOCALAPPDATA "SmartEduLiteSkill/$tag"
     $executable = Join-Path $install $executableName
     if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
     if (!$DownloadLite) { throw 'A CLI-enabled Lite build is required. Pass -LitePath or use -DownloadLite to fetch the GitHub release.' }
 
     $assetUrl = "https://github.com/$repository/releases/download/$tag/$assetName"
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repository/releases/tags/$tag" -TimeoutSec 20
-    $assets = @($release.assets | Where-Object { $_.name -ceq $assetName })
-    if ($assets.Count -ne 1 -or $assets[0].browser_download_url -cne $assetUrl -or $assets[0].digest -notmatch '^sha256:([a-fA-F0-9]{64})$') {
-        throw 'The pinned Lite release lacks a verified Windows x64 portable asset.'
-    }
-    $expectedHash = $Matches[1]
     [IO.Directory]::CreateDirectory($install) | Out-Null
     $archive = Join-Path $install "$([guid]::NewGuid()).zip"
     $staged = "$archive.exe"

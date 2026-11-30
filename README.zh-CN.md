@@ -48,7 +48,7 @@ Windows SmartScreen 可能显示“未知发布者”提示，运行前请核对
 
 在 Windows x64 本机，向 Codex 发送以下安装请求。其他支持 `SKILL.md` 且能调用本机 PowerShell 的 Agent，可以按各自的安装方式安装同一目录。
 
-> 用 `$skill-installer` 安装 https://github.com/run4u/smartedu-textbook-library/tree/lite-v0.1.3-alpha.1-cli.2/skills/smartedu
+> 用 `$skill-installer` 安装 https://github.com/run4u/smartedu-textbook-library/tree/smartedu-skill-v0.1.0/skills/smartedu
 
 安装后，在下一轮发送「`$smartedu` 帮我下载人教大同版小学英语三年级下册，选最新年度」。首次调用会按需下载、校验并启动 Lite 便携版，无需事先安装 Lite。下载教材前，按 Agent 提示在 Lite 窗口使用自己的平台账号登录，回到对话继续即可。首次启动需要能访问 GitHub，并且系统已安装 Microsoft Edge WebView2 Runtime。
 
@@ -65,7 +65,7 @@ Windows SmartScreen 可能显示“未知发布者”提示，运行前请核对
 
 仅在默认执行策略阻止这个受信任的本地脚本时，可用 `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\smartedu.ps1` 并加上相同命令参数。
 
-`-DownloadLite` 从固定的 GitHub Release 下载并校验 `SmartEdu-Textbook-Library-Lite-Windows-x64-portable.zip`，后续复用本机副本。已有支持 CLI 的 Lite 时，可以用 `-LitePath` 指向解压后的 `smartedu-library-lite.exe`。
+`-DownloadLite` 从固定的 GitHub Release 下载 `SmartEdu-Textbook-Library-Lite-Windows-x64-portable.zip`，用脚本内置的 SHA-256 校验，后续复用本机副本。更新 Lite 时请同时更新脚本内的 Release 标签和 SHA-256。已有支持 CLI 的 Lite 时，可以用 `-LitePath` 指向解压后的 `smartedu-library-lite.exe`。
 
 ## 开发运行
 

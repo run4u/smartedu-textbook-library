@@ -33,3 +33,7 @@ tauri-plugin-opener = "2"
 sha2 = "0.10"
 base64 = "0.22"
 percent-encoding = "2"
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["net"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_System_Threading"] }

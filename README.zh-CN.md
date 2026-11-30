@@ -44,6 +44,29 @@ Windows SmartScreen 可能显示“未知发布者”提示，运行前请核对
 
 本次 GitHub Release 不包含 macOS 实验包。Apple Silicon（arm64）测试单独进行，不支持 Intel Mac；测试方法见 [macOS Apple Silicon 实验包测试](docs/MACOS-ARM64-TESTING.md)。
 
+## Windows Skill 和 CLI
+
+在 Windows x64 本机，向 Codex 发送以下安装请求。其他支持 `SKILL.md` 且能调用本机 PowerShell 的 Agent，可以按各自的安装方式安装同一目录。
+
+> 用 `$skill-installer` 安装 https://github.com/run4u/smartedu-textbook-library/tree/lite-v0.1.3-alpha.1-cli.1/skills/smartedu
+
+安装后，在下一轮发送「`$smartedu` 帮我下载人教大同版小学英语三年级下册，选最新年度」。首次调用会按需下载、校验并启动 Lite 便携版，无需事先安装 Lite。下载教材前，按 Agent 提示在 Lite 窗口使用自己的平台账号登录，回到对话继续即可。首次启动需要能访问 GitHub，并且系统已安装 Microsoft Edge WebView2 Runtime。
+
+也可从 [Lite CLI 预发行版](https://github.com/run4u/smartedu-textbook-library/releases/tag/lite-v0.1.3-alpha.1-cli.1) 下载和解压便携 ZIP，在其目录直接运行 `smartedu.ps1`。
+
+```powershell
+.\smartedu.ps1 search -Query '人教版 七年级 数学 上册'
+.\smartedu.ps1 session
+.\smartedu.ps1 download -ContentId '<查询返回的完整 contentId>'
+.\smartedu.ps1 task -TaskId '<下载返回的任务 ID>'
+```
+
+命令以 JSON 返回结果。CLI 通过本机当前 Windows 用户专用的命名管道调用 Lite，并沿用桌面端的下载队列和文件校验。每批最多提交 20 本，已有活动或暂停的批次时需先处理当前批次。
+
+仅在默认执行策略阻止这个受信任的本地脚本时，可用 `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\smartedu.ps1` 并加上相同命令参数。
+
+`-DownloadLite` 从固定的 GitHub Release 下载并校验 `SmartEdu-Textbook-Library-Lite-Windows-x64-portable.zip`，后续复用本机副本。已有支持 CLI 的 Lite 时，可以用 `-LitePath` 指向解压后的 `smartedu-library-lite.exe`。
+
 ## 开发运行
 
 需要当前仍受支持的 Node.js LTS 和 npm：

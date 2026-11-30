@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod cli;
 mod download;
 mod download_file;
 mod signing;
@@ -1647,6 +1649,14 @@ pub fn run() {
                 library_path: data_dir.join("library.json"),
                 queue_path,
             });
+            #[cfg(windows)]
+            if let Err(error) = cli::listen(app.handle().clone()) {
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    app.handle().exit(0);
+                } else {
+                    log::error!("Could not start the local CLI interface: {error}");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
